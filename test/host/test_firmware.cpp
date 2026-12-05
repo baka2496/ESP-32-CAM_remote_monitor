@@ -16,6 +16,7 @@
 #define STREAM_TOKEN "host-stream-key-0123456789"
 // Runtime switch so one binary can test both normal and Hermes send-only modes.
 static bool hostTelegramCommands=true;
+#undef TELEGRAM_COMMANDS
 #define TELEGRAM_COMMANDS hostTelegramCommands
 #include "../../src/device_identity.cpp"
 #include "../../src/camera.cpp"
