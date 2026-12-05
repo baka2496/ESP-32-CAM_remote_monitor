@@ -48,7 +48,7 @@ pio device monitor --port COM3 --baud 115200
 
 ## Telegram／MCP 功能對照
 
-Telegram 只接受 `CHAT_ID`，照片固定傳到該 chat。MCP 共 **8 個工具**：
+Telegram 只接受 `CHAT_ID`，照片固定傳到該 chat。MCP 共 **9 個工具**：
 
 | 功能 | Telegram | MCP |
 |------|----------|-----|
@@ -62,7 +62,7 @@ Telegram 只接受 `CHAT_ID`，照片固定傳到該 chat。MCP 共 **8 個工�
 | 完整設定、記憶體及錯誤紀錄 | `/status` | `camera_status` |
 | 操作說明 | `/start` | `tools/list` |
 | 夜間／白天模式 | `/night`、`/day` | `camera_configure` 的 `preset` |
-| 即時影片連結 | `/live` | 無（`camera_status` 有 `stream_active`） |
+| 即時影片連結 | `/live` | `live_view_link`（含觀看密碼，只給本人） |
 
 原有指令保留：`/monitor_on`、`/monitor_off`、`/monitor_interval <秒>`、`/ai_on`、`/ai_off`、`/ai_interval <秒>`。
 
@@ -155,7 +155,7 @@ Agent 必須位於板子的同一子網，支援 **Streamable HTTP** 與自訂 `
 
 本機若有 `mcp.local.json`，它是含金鑰的私有連線檔，不會自動替 Agent 註冊，**不可公開**。新增 Agent 可沿用現有金鑰；修改板端金鑰才需重燒，並同步更新客戶端。
 
-連線後以 `tools/list` 取得 8 個工具及參數。以下為完整 `tools/call` 請求範例；使用 Agent 工具介面時，提供工具名稱與參數即可：
+連線後以 `tools/list` 取得 9 個工具及參數。以下為完整 `tools/call` 請求範例；使用 Agent 工具介面時，提供工具名稱與參數即可：
 
 ```json
 {
@@ -170,6 +170,23 @@ Agent 必須位於板子的同一子網，支援 **Streamable HTTP** 與自訂 `
 ```
 
 **MCP 使用未加密 HTTP，僅限可信任區網，勿轉發上網。** 外網雲端 Agent 無法直接接入。
+
+## 交給 Hermes Agent 控制（共用同一個 Telegram Bot）
+
+已經有 Hermes Agent 接 Telegram 時，不必再開新 Bot：
+
+1. `config.h` 的 `BOT_TOKEN` 填 **Hermes 正在用的 Bot Token**、`CHAT_ID` 填你的聊天 ID，並設 `#define TELEGRAM_COMMANDS 0`（只發送）。板子只負責發開機訊息、人物警報與定期照片，**不會去收訊息**，所以不會搶走 Hermes 的訊息。
+2. 填好 `MCP_AUTH_TOKEN`（≥32 字元）與 `STREAM_TOKEN`（≥16 字元）後燒錄，從開機訊息拿到板子 IP。
+3. 在跑 Hermes 的電腦（需與板子同一個 WiFi）加入 MCP。出現「API key / Bearer token」時貼上 `MCP_AUTH_TOKEN`（輸入不會顯示；Hermes 存在自己的 `.env`，設定檔只放 `${MCP_ESP32CAM_API_KEY}` 參照）：
+
+```powershell
+hermes mcp add esp32cam --url http://<板子IP>/mcp --auth header
+hermes mcp test esp32cam
+```
+
+之後在 Telegram 直接跟 Hermes 說「拍一張」「開夜間模式」「給我即時影片連結」「開人物偵測」，Hermes 會呼叫對應的 MCP 工具。`/photo` 這類斜線指令不再由板子處理。
+
+**注意**：`TELEGRAM_COMMANDS 1` 時千萬不要填 Hermes 的 Token——兩邊同時收訊息，Telegram 只會把每則訊息交給其中一邊，指令會隨機遺失。建議在路由器把板子 IP 設成固定，Hermes 的網址才不會失效。
 
 ## 保存、偵測與拍攝行為
 
@@ -207,6 +224,6 @@ python test/run_host_checks.py
 uv run --no-project --with mcp==2.3.0 test/check_mcp_sdk.py
 ```
 
-Host checks 需 `g++`（或用 `CXX` 指定編譯器，例如 Windows 上 `CXX="py -m ziglang c++"`），以真實 C++ 搭配硬體替身驗證 Telegram／MCP 對齊、保存及錯誤處理；官方 SDK 測試驗證 8 工具與完整圖片往返。Windows 可在 WSL 執行 host checks，目前 SDK 測試使用 `Ubuntu-24.04`。GitHub Actions 每次 push 會跑 `pio run` 與 host checks。
+Host checks 需 `g++`（或用 `CXX` 指定編譯器，例如 Windows 上 `CXX="py -m ziglang c++"`），以真實 C++ 搭配硬體替身驗證 Telegram／MCP 對齊、保存及錯誤處理；官方 SDK 測試驗證 9 工具與完整圖片往返。Windows 可在 WSL 執行 host checks，目前 SDK 測試使用 `Ubuntu-24.04`。GitHub Actions 每次 push 會跑 `pio run` 與 host checks。
 
 這些測試不代表實機畫質或真人辨識準度已驗證。模組說明及既有實機證據見 [`tasks/todo.md`](tasks/todo.md)，專案規範見 [`AGENTS.md`](AGENTS.md)。

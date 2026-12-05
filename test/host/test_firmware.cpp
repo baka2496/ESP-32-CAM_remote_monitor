@@ -14,6 +14,9 @@
 #define MCP_AUTH_TOKEN "host-test-token-not-a-secret-123456"
 #define DEVICE_NAME ""
 #define STREAM_TOKEN "host-stream-key-0123456789"
+// Runtime switch so one binary can test both normal and Hermes send-only modes.
+static bool hostTelegramCommands=true;
+#define TELEGRAM_COMMANDS hostTelegramCommands
 #include "../../src/device_identity.cpp"
 #include "../../src/camera.cpp"
 #include "../../src/device_control.cpp"
@@ -370,7 +373,7 @@ static void testMcp() {
     }
     const auto notification=mcpExchange("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
     assert(notification.find("HTTP/1.1 202 ")==0 && notification.back()=='\n');
-    assert(payload(mcpExchange("{\"jsonrpc\":\"2.0\",\"id\":\"list\",\"method\":\"tools/list\"}"))["result"]["tools"].size()==8);
+    assert(payload(mcpExchange("{\"jsonrpc\":\"2.0\",\"id\":\"list\",\"method\":\"tools/list\"}"))["result"]["tools"].size()==9);
     assert(payload(mcpExchange(status))["result"]["structuredContent"]["automatic_exposure"]==true);
     for(const std::string args:{"{\"jpeg_quality\":7}","{\"gain_ceiling\":7}","{\"manual_exposure\":1201}","{\"manual_exposure\":-1}","{\"preset\":\"dusk\"}","{\"preset\":1}","{\"brightness\":true}","{\"contrast\":1.5}","{\"typo\":0}","{}","[]","null"})
         assert(payload(mcpExchange(call("camera_configure",args)))["error"]["code"]==-32602);
@@ -670,10 +673,43 @@ static void testNightInterfaces() {
     auto manual=payload(mcpExchange(call("camera_configure","{\"manual_exposure\":900,\"gain_ceiling\":5}")));
     assert(manual["result"]["structuredContent"]["manual_exposure"]==900 && manual["result"]["structuredContent"]["automatic_exposure"]==false);
     auto tools=payload(mcpExchange("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}"));
-    assert(tools["result"]["tools"].size()==8);
+    assert(tools["result"]["tools"].size()==9);
     assert(tools["result"]["tools"][2]["inputSchema"]["properties"]["gain_ceiling"]["maximum"]==6);
     for(const auto& reply:telegramReplies) assert(reply.find("轥")==std::string::npos);
     std::cout<<"night interfaces: Telegram /night /day /live /status, MCP presets and manual exposure passed\n";
+}
+
+static void testHermesMode() {
+    String error; state=SchedulerState{}; preferencesData.clear(); assert(deviceControlInit(state));
+    WiFiClientSecure client; telegramInit(client);
+    assert(telegramCommandsEnabled() && snapshot()["telegram_commands"]==true);
+    hostTelegramCommands=false;
+    // A shared bot must never be polled here: Hermes would lose the message.
+    telegramPending.push_back({CHAT_ID,"/photo"});
+    const auto replies=telegramReplies.size();
+    for(int i=0;i<3;++i) { delay(1100); assert(!handleTelegramMessages(state)); }
+    assert(telegramPending.size()==1 && telegramReplies.size()==replies);
+    telegramPending.clear();
+    sendMessageTelegram("alert still goes out");
+    assert(telegramReplies.size()==replies+1 && telegramReplies.back().find("alert still goes out")!=std::string::npos);
+    assert(snapshot()["telegram_commands"]==false);
+    delay(3000);
+    // Hermes drives everything over MCP instead.
+    auto link=payload(mcpExchange(call("live_view_link","{}")));
+    assert(link["result"]["isError"].isNull());
+    assert(link["result"]["structuredContent"]["url"]==streamViewerUrl());
+    assert(link["result"]["structuredContent"]["viewer_active"]==false && link["result"]["structuredContent"]["same_wifi_only"]==true);
+    assert(!link["result"]["structuredContent"]["device_id"].isNull());
+    assert(payload(mcpExchange(call("live_view_link","{\"x\":1}")))["error"]["code"]==-32602);
+    assert(streamTryAcquire());
+    assert(payload(mcpExchange(call("live_view_link","{}")))["result"]["structuredContent"]["viewer_active"]==true);
+    streamRelease();
+    auto night=payload(mcpExchange(call("camera_configure","{\"preset\":\"night\"}")));
+    assert(night["result"]["structuredContent"]["camera_mode"]=="night");
+    auto tools=payload(mcpExchange("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}"));
+    assert(tools["result"]["tools"][8]["name"]=="live_view_link" && tools["result"]["tools"][8]["annotations"]["readOnlyHint"]==true);
+    hostTelegramCommands=true;
+    std::cout<<"Hermes mode: shared bot never polled, alerts still sent, live link and presets over MCP passed\n";
 }
 
 int main(int argc,char** argv) {
@@ -697,7 +733,7 @@ int main(int argc,char** argv) {
         return 0;
     }
     testIdentity(); testCamera(); testSharedControl(); testMcp(); testTelegram();
-    testNightCamera(); testStreamLogic(); testNightControl(); testNightInterfaces();
+    testNightCamera(); testStreamLogic(); testNightControl(); testNightInterfaces(); testHermesMode();
     if(const char* path=getenv("DUMP_TELEGRAM")) {
         // Lets a reviewer render the real replies at phone width.
         if(FILE* out=fopen(path,"wb")) {

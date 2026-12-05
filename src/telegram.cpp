@@ -6,6 +6,10 @@
 #include "stream_logic.h"
 #include <ArduinoJson.h>
 
+#ifndef TELEGRAM_COMMANDS
+#define TELEGRAM_COMMANDS 1
+#endif
+
 static UniversalTelegramBot* bot = nullptr;
 static unsigned long lastBotCheck = 0;
 static const unsigned long BOT_CHECK_INTERVAL = 1000;
@@ -27,6 +31,8 @@ static bool writeTelegram(WiFiClientSecure& client, const uint8_t* data, size_t 
     }
     return length == 0;
 }
+
+bool telegramCommandsEnabled() { return TELEGRAM_COMMANDS; }
 
 void telegramInit(WiFiClientSecure& client) {
     bot = new UniversalTelegramBot(BOT_TOKEN, client);
@@ -291,7 +297,9 @@ static void handleCommand(const String& text, SchedulerState& state) {
 }
 
 bool handleTelegramMessages(SchedulerState& state) {
-    if (!bot) return false;
+    // TELEGRAM_COMMANDS 0: the bot is shared with Hermes, which owns getUpdates;
+    // polling here too would steal its messages, so only send.
+    if (!bot || !telegramCommandsEnabled()) return false;
     if (nextMessage >= queuedMessages) {
         if (millis() - lastBotCheck < BOT_CHECK_INTERVAL) return false;
         lastBotCheck = millis();

@@ -87,8 +87,9 @@ void setup() {
     telegramInit(secureClient);
 
     sendMessageTelegram(
-        String("🟢 ESP32-CAM 監控系統已啟動！\n") + deviceConnectionMessage() + "\n"
-        "輸入 /start 查看可用指令。");
+        String("🟢 ESP32-CAM 監控系統已啟動！\n") + deviceConnectionMessage() + "\n" +
+        (telegramCommandsEnabled() ? "輸入 /start 查看可用指令。"
+                                   : "這台只發通知；要操作請直接跟 Hermes 說（例如「拍一張」「開夜間模式」「給我即時影片」）。"));
 
     Serial.println("Setup complete!");
 }

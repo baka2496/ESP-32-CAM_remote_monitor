@@ -405,6 +405,7 @@ void deviceStatus(JsonObject data, const SchedulerState& state) {
     data["automatic_gain"] = true;
     data["automatic_white_balance"] = true;
     data["lights_forced_off"] = true;
+    data["telegram_commands"] = telegramCommandsEnabled();
     data["stream_enabled"] = streamEnabled();
     data["stream_active"] = streamActive();
     data["stream_url"] = nullptr;
