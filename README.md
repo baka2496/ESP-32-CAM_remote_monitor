@@ -1,6 +1,8 @@
 # ESP32-CAM 遠端監控
 
-透過 **Telegram Bot** 或同區網 **MCP Agent** 拍照、調畫質、定期監控與偵測人物。曝光、增益、白平衡會隨光線自動調整；人物偵測在板端執行，不需要雲端 AI API。
+透過 **Telegram Bot** 或同區網 **MCP Agent** 拍照、調畫質、定期監控與偵測人物，並可用手機在同一個 WiFi 看**即時影片**。曝光、增益、白平衡會隨光線自動調整；人物偵測在板端執行，不需要雲端 AI API。
+
+**隱蔽用途**：開機第一步就把板上閃光燈（GPIO4）與紅色指示燈（GPIO33）強制關閉，之後任何功能都不會點亮。暗處可用 `/night` 夜間模式（增益上限 128 倍）。
 
 兩個入口共用操作與設定，修改後自動保存，重開機仍保留。
 
@@ -24,10 +26,11 @@ Copy-Item src/config.h.example src/config.h
 #define BOT_TOKEN "你的Bot Token"
 #define CHAT_ID "你的Chat ID"
 #define MCP_AUTH_TOKEN ""  // 要啟用 MCP，填入獨立隨機金鑰，至少 32 字元
+#define STREAM_TOKEN ""    // 要啟用即時影片，填入隨機觀看密碼，至少 16 字元
 #define DEVICE_NAME ""     // 選填顯示名稱，例如「客廳」；主機名稱仍自動產生
 ```
 
-MCP 金鑰可用 `python -c "import secrets; print(secrets.token_hex(32))"` 產生，不要沿用 Telegram Token。空白、少於 32 字元或未設定時，只關閉 MCP。
+MCP 金鑰可用 `python -c "import secrets; print(secrets.token_hex(32))"` 產生，不要沿用 Telegram Token。空白、少於 32 字元或未設定時，只關閉 MCP。即時影片密碼用 `python -c "import secrets; print(secrets.token_hex(16))"` 產生；空白或少於 16 字元時只關閉即時影片。
 
 `config.h` 已排除版控。其餘預設值見 [`config.h.example`](src/config.h.example)。
 
@@ -58,6 +61,8 @@ Telegram 只接受 `CHAT_ID`，照片固定傳到該 chat。MCP 共 **8 個工�
 | 調人物門檻、警報冷卻並保存 | `/detect_config <JSON>` | `detection_configure` |
 | 完整設定、記憶體及錯誤紀錄 | `/status` | `camera_status` |
 | 操作說明 | `/start` | `tools/list` |
+| 夜間／白天模式 | `/night`、`/day` | `camera_configure` 的 `preset` |
+| 即時影片連結 | `/live` | 無（`camera_status` 有 `stream_active`） |
 
 原有指令保留：`/monitor_on`、`/monitor_off`、`/monitor_interval <秒>`、`/ai_on`、`/ai_off`、`/ai_interval <秒>`。
 
@@ -71,19 +76,31 @@ Telegram 的 JSON 與 MCP 的 `arguments` 使用相同欄位。三個設定工�
 |------|------|------------|
 | 相機 | `brightness`、`contrast`、`saturation` | 整數 -2～2，預設 0 |
 | 相機 | `exposure_level` | 整數 -2～2，預設 +1 |
-| 相機 | `gain_ceiling` | 0＝2x、1＝4x、2＝8x、3＝16x（預設）、4＝32x |
+| 相機 | `gain_ceiling` | 0＝2x、1＝4x、2＝8x、3＝16x（預設）、4＝32x、5＝64x、6＝128x |
+| 相機 | `manual_exposure` | 0＝自動曝光（預設）；1～1200＝固定曝光，越大越亮但移動越糊 |
+| 相機 | `preset` | `night`（曝光 +2、增益 128x、自動曝光）或 `day`（+1、16x）；必須單獨送 |
 | 相機 | `jpeg_quality` | 整數 8～20，預設 8；越小越清楚、檔案越大 |
 | 監控 | `monitor_enabled`、`ai_enabled` | `true`／`false`，預設關閉 |
 | 監控 | `monitor_interval_sec`、`ai_interval_sec` | 整數 3～86400 秒，預設各 10 秒 |
 | 偵測 | `person_min_score`、`person_score_margin` | 數值 0～1，預設 0.7／0.2 |
 | 偵測 | `alert_cooldown_sec` | 整數 0～86400 秒，預設 0＝關閉冷卻 |
 
-曝光、增益與白平衡持續自動調整。提高增益上限也可能增加雜點，請以實拍比較。
+預設曝光、增益與白平衡持續自動調整。提高增益上限會增加雜點，請以實拍比較。
+
+### 即時影片
+
+`/live` 回傳 `http://<板子IP>:81/?key=<STREAM_TOKEN>`，用手機瀏覽器開啟即可（約每秒 10 張 VGA）。限制：
+
+- 只接受同一子網的裝置（403），密碼錯誤回 401；同時只能一個裝置看（503）。
+- 觀看時暫停定期拍照與人物偵測，`/detect` 會回報忙碌；關掉頁面即恢復。
+- 連結含密碼，請勿轉傳；HTTP 未加密，**勿轉發上網**。
 
 ### Telegram 範例
 
 ```text
 /photo uxga
+/night
+/live
 /camera {"exposure_level":1,"gain_ceiling":3,"jpeg_quality":8}
 /monitor {"monitor_enabled":true,"monitor_interval_sec":30,"ai_enabled":false}
 /detect_config {"person_min_score":0.7,"person_score_margin":0.2,"alert_cooldown_sec":30}
@@ -163,7 +180,7 @@ Agent 必須位於板子的同一子網，支援 **Streamable HTTP** 與自訂 `
 - **操作等待**：兩入口共用完成後 3 秒操作間隔，狀態／結果／說明查詢不受限。拍照可能等待曝光穩定約 2～10 秒，超時則回最新照片；AI、Telegram 與拍照依序執行，MCP 客戶端逾時建議至少 60 秒。
 - **硬體限制**：固定鏡頭無法自動對焦；暗處可能有雜點或拖影，TinyML 也可能誤判。無 PSRAM 時，人物模型可能無法初始化。
 
-WiFi 與金鑰仍由私有 `config.h` 設定，不提供遠端修改、燒錄、重啟、錄影或串流。Telegram 目前略過 TLS 憑證驗證，屬已知限制。
+WiFi 與金鑰仍由私有 `config.h` 設定，不提供遠端修改、燒錄、重啟或錄影；即時影片只在區網內觀看。Telegram 目前略過 TLS 憑證驗證，屬已知限制。
 
 ## 常見問題
 
@@ -177,6 +194,10 @@ WiFi 與金鑰仍由私有 `config.h` 設定，不提供遠端修改、燒錄、
 | `Busy`／逾時 | 等上次操作完成 3 秒，或調長客戶端逾時 |
 | 照片太暗／空房誤報 | 調整曝光／增益或偵測門檻，再用照片與分數確認；極暗仍需補光 |
 | 燒錄後沒反應 | 重上電，查看 Serial 115200 與 Telegram 開機訊息 |
+| 燒錄底板 USB 插不進 | MB 底板多為 Micro USB，需 Micro USB **傳輸線**（只能充電的線不行） |
+| 用延長排線後沒畫面 | 排線金屬面方向、卡扣是否壓緊；太長或摺到會雜訊或初始化失敗 |
+| 即時影片打不開 | 手機需連同一個 WiFi；`/status` 看即時影片是否可用、是否有人在看 |
+| 開機瞬間有微光 | 上電到程式執行前燈號不受控，建議用黑膠帶遮住 LED |
 
 ## 開發與驗證
 
@@ -186,6 +207,6 @@ python test/run_host_checks.py
 uv run --no-project --with mcp==2.3.0 test/check_mcp_sdk.py
 ```
 
-Host checks 需 `g++`，以真實 C++ 搭配硬體替身驗證 Telegram／MCP 對齊、保存及錯誤處理；官方 SDK 測試驗證 8 工具與完整圖片往返。Windows 可在 WSL 執行 host checks，目前 SDK 測試使用 `Ubuntu-24.04`。
+Host checks 需 `g++`（或用 `CXX` 指定編譯器，例如 Windows 上 `CXX="py -m ziglang c++"`），以真實 C++ 搭配硬體替身驗證 Telegram／MCP 對齊、保存及錯誤處理；官方 SDK 測試驗證 8 工具與完整圖片往返。Windows 可在 WSL 執行 host checks，目前 SDK 測試使用 `Ubuntu-24.04`。GitHub Actions 每次 push 會跑 `pio run` 與 host checks。
 
 這些測試不代表實機畫質或真人辨識準度已驗證。模組說明及既有實機證據見 [`tasks/todo.md`](tasks/todo.md)，專案規範見 [`AGENTS.md`](AGENTS.md)。

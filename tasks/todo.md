@@ -1,10 +1,11 @@
 # ESP-32-CAM_remote_monitor todo
-最後更新：2026-11-19
+最後更新：2026-12-05
 
 ## 現況（交接）
 - ESP32-CAM（AI-Thinker／OV2640 + PSRAM）韌體：Telegram Bot + 區網 MCP（8 工具）+ 板端 TFLite Micro `person_detection`（96×96 灰階 int8）。無雲端 API。指令、工具與設定參數見 README。
 - 建置：**必須** `espressif32@6.12.0`（Arduino 2.x；54.x 會讓 TFLite 編譯失敗）、`huge_app.csv`、上傳埠 COM3。驗證：`pio run` → `pio run -t upload` → Serial 115200 見 `Local person_detection ready`。
 - 2026-10-17 八工具版全數驗證通過（build、WSL host checks、官方 MCP SDK 2.3.0、COM3 燒錄、實機 8 工具、UXGA 拍照、Telegram 送圖、兩次重開機 NVS 恢復）。證據在 `.pio/parity-*.log`、`.pio/device-check/`（私有，不提交）。
+- 2026-12-05 隱蔽夜間版（分支 `feat/night-live-stream`）：開機強制關 GPIO4 閃光燈／GPIO33 紅燈；`/night`／`/day` 預設；增益上限到 128x、`manual_exposure` 0～1200；port 81 MJPEG 即時影片（`STREAM_TOKEN` ≥16、同子網、單一觀看者、觀看時暫停排程與 AI）；NVS 設定 v2（可讀 v1）。host checks 與 `pio run` 通過，**尚未實機燒錄**。
 - 多台命名：依出廠 MAC 產生 `esp32cam-<MAC 12 碼>.local`（本機 COM3 板 `esp32cam-a4f00f75bbe0`）；`DEVICE_NAME` 選填顯示名；舊 `esp32cam.local` 會被 403。
 
 ## 架構
@@ -22,6 +23,7 @@ Telegram / POST /mcp → 認證與驗證 → device_control → 相機／偵測�
 | `src/ai_monitor.*` | TFLite init + 推論 |
 | `src/telegram.*` / `src/mcp_server.*` | Bot 指令；有界 HTTP、JSON-RPC、分段 base64 圖片 |
 | `src/device_control.*` | 兩入口共用設定、NVS 單一版本化 blob、操作、結果、health |
+| `src/stream_logic.*` / `src/stream_server.*` | 即時影片：密碼／子網／單一觀看者邏輯；esp_http_server port 81 |
 | `src/device_identity.*` | MAC → hostname、顯示名稱 |
 | `src/config.h` | secrets + 預設門檻（gitignore，不提交） |
 | `test/run_host_checks.py` / `test/check_mcp_sdk.py` | 真實 C++ + 硬體替身、官方 MCP SDK 檢查 |
@@ -36,6 +38,7 @@ Telegram / POST /mcp → 認證與驗證 → device_control → 相機／偵測�
 - MCP：`MCP_AUTH_TOKEN` ≥ 32 字元才啟用；同子網、Host／Origin 白名單、header/body 各 2048 bytes、讀取 1500ms。
 
 ## 待辦
+- [ ] 實機燒錄夜間版：確認全程無燈、`/night` 暗處畫質、`/live` 手機觀看、延長排線穩定度。
 - [ ] 從真人 Telegram 帳號逐條送入所有新指令（目前以真實 router + Bot 替身驗證）。
 - [ ] 實測真人進出辨識準度、戶外與明暗切換環境光線。
 

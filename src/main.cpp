@@ -9,6 +9,8 @@
 #include "mcp_server.h"
 #include "device_control.h"
 #include "device_identity.h"
+#include "stream_logic.h"
+#include "stream_server.h"
 
 static WiFiClientSecure secureClient;
 static SchedulerState schedulerState;
@@ -37,6 +39,8 @@ static void connectWiFi() {
 }
 
 void setup() {
+    // First thing: the flash and red LEDs must never light up (covert placement).
+    cameraLightsOff();
     Serial.begin(115200);
     Serial.println("\n\n=== ESP32-CAM Remote Monitor ===");
 
@@ -59,6 +63,7 @@ void setup() {
     // Connect to WiFi
     connectWiFi();
     mcpInit();
+    streamInit();
     Serial.println(deviceTag());
     Serial.println(deviceConnectionMessage());
 
@@ -117,7 +122,12 @@ void loop() {
     }
 
     // Periodic monitoring: capture and send photo
-    if (!heavyJobRan && shouldRunMonitor(schedulerState)) {
+    if (!heavyJobRan && shouldRunMonitor(schedulerState) && streamActive()) {
+        // Re-sizing the sensor for a photo would freeze the live view for seconds.
+        markMonitorRunning(schedulerState);
+        Serial.println("Live stream active; scheduled monitor photo skipped");
+        markMonitorDone(schedulerState);
+    } else if (!heavyJobRan && shouldRunMonitor(schedulerState)) {
         markMonitorRunning(schedulerState);
         Serial.println("Scheduled monitor capture...");
         String error;

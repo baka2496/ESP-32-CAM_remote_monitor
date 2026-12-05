@@ -12,6 +12,11 @@
 // Never reuse the Telegram token. Send Authorization: Bearer <MCP_AUTH_TOKEN>.
 #define MCP_AUTH_TOKEN ""
 
+// LAN live video on port 81: random key, at least 16 characters; empty disables it.
+// Generate with: python -c "import secrets; print(secrets.token_hex(16))"
+// Telegram /live sends http://<board-ip>:81/?key=<STREAM_TOKEN> to CHAT_ID only.
+#define STREAM_TOKEN ""
+
 // Optional display label (e.g. 客廳); hostname stays unique and automatic.
 #define DEVICE_NAME ""
 

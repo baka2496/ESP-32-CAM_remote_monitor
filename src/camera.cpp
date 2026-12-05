@@ -3,6 +3,31 @@
 #include <Arduino.h>
 #include <string.h>
 #include "esp_jpg_decode.h"
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+
+static SemaphoreHandle_t g_cameraMutex = nullptr;
+
+// The live-stream task and the main loop both use the sensor; one recursive lock
+// serialises format switches, register writes and frame grabs.
+class CameraLock {
+public:
+    CameraLock() {
+        if (!g_cameraMutex) g_cameraMutex = xSemaphoreCreateRecursiveMutex();
+        xSemaphoreTakeRecursive(g_cameraMutex, portMAX_DELAY);
+    }
+    ~CameraLock() { xSemaphoreGiveRecursive(g_cameraMutex); }
+    CameraLock(const CameraLock&) = delete;
+    CameraLock& operator=(const CameraLock&) = delete;
+};
+
+void cameraLightsOff() {
+    pinMode(FLASH_LED_GPIO, OUTPUT);
+    digitalWrite(FLASH_LED_GPIO, LOW);
+    pinMode(RED_LED_GPIO, OUTPUT);
+    digitalWrite(RED_LED_GPIO, HIGH);
+    if (!g_cameraMutex) g_cameraMutex = xSemaphoreCreateRecursiveMutex();
+}
 
 static bool g_cameraReady = false;
 static pixformat_t g_currentFormat = PIXFORMAT_JPEG;
@@ -23,7 +48,9 @@ static bool applyCameraSettings(const CameraSettings& settings) {
     err |= sensor->set_gainceiling(sensor, (gainceiling_t)settings.gainCeiling);
     err |= sensor->set_quality(sensor, settings.jpegQuality);
     err |= sensor->set_aec2(sensor, 1);
-    err |= sensor->set_exposure_ctrl(sensor, 1);
+    const bool autoExposure = settings.manualExposure == 0;
+    err |= sensor->set_exposure_ctrl(sensor, autoExposure ? 1 : 0);
+    if (!autoExposure) err |= sensor->set_aec_value(sensor, settings.manualExposure);
     err |= sensor->set_gain_ctrl(sensor, 1);
     err |= sensor->set_whitebal(sensor, 1);
     err |= sensor->set_awb_gain(sensor, 1);
@@ -43,8 +70,10 @@ bool cameraSetSettings(const CameraSettings& settings) {
         settings.contrast < -2 || settings.contrast > 2 ||
         settings.saturation < -2 || settings.saturation > 2 ||
         settings.exposureLevel < -2 || settings.exposureLevel > 2 ||
-        settings.gainCeiling < GAINCEILING_2X || settings.gainCeiling > GAINCEILING_32X ||
-        settings.jpegQuality < 8 || settings.jpegQuality > 20) return false;
+        settings.gainCeiling < GAINCEILING_2X || settings.gainCeiling > GAINCEILING_128X ||
+        settings.jpegQuality < 8 || settings.jpegQuality > 20 ||
+        settings.manualExposure < 0 || settings.manualExposure > kMaxManualExposure) return false;
+    CameraLock lock;
     if (g_cameraReady && !applyCameraSettings(settings)) {
         // A partial register write must not leave an unknown active configuration.
         esp_camera_deinit();
@@ -148,6 +177,7 @@ static bool cameraInitWithFormat(pixformat_t format, framesize_t frameSize) {
 }
 
 bool cameraInit() {
+    CameraLock lock;
     // Default path: JPEG for Telegram / monitor photos.
     framesize_t size = psramFound() ? FRAMESIZE_SVGA : FRAMESIZE_CIF;
     return cameraInitWithFormat(PIXFORMAT_JPEG, size);
@@ -226,6 +256,7 @@ static camera_fb_t* captureSettledJpeg() {
 
 camera_fb_t* capturePhoto(framesize_t frameSize) {
     if (frameSize < FRAMESIZE_QVGA || frameSize > FRAMESIZE_UXGA) return nullptr;
+    CameraLock lock;
     if (!psramFound() && frameSize > FRAMESIZE_CIF) frameSize = FRAMESIZE_CIF;
     const bool needReinit = !g_cameraReady || g_currentFormat != PIXFORMAT_JPEG;
     if (needReinit) {
@@ -296,6 +327,7 @@ bool captureGray96(uint8_t* outBuf, size_t outBufLen) {
         Serial.println("captureGray96: invalid buffer");
         return false;
     }
+    CameraLock lock;
 
     const bool needReinit =
         !g_cameraReady || g_currentFormat != PIXFORMAT_GRAYSCALE;
@@ -388,4 +420,33 @@ bool captureGray96(uint8_t* outBuf, size_t outBufLen) {
     g_settingsChanged = false;
     // Intentionally do NOT restore JPEG here — capturePhoto()/cameraInit() switch on demand.
     return true;
+}
+
+bool cameraStreamFrame(uint8_t*& buffer, size_t& capacity, size_t& length) {
+    CameraLock lock;
+    const framesize_t size = psramFound() ? FRAMESIZE_VGA : FRAMESIZE_CIF;
+    if (!g_cameraReady || g_currentFormat != PIXFORMAT_JPEG) {
+        if (!cameraInitWithFormat(PIXFORMAT_JPEG, size)) return false;
+    }
+    sensor_t* sensor = esp_camera_sensor_get();
+    if (!sensor) return false;
+    if (sensor->status.framesize != size && sensor->set_framesize(sensor, size) != 0) return false;
+    camera_fb_t* fb = esp_camera_fb_get();
+    if (!fb) return false;
+    bool ok = fb->format == PIXFORMAT_JPEG && fb->len > 0;
+    if (ok && fb->len > capacity) {
+        // Grow only; the stream reuses one buffer so frames never wait on the network
+        // while holding a camera frame buffer.
+        uint8_t* grown = (uint8_t*)ps_realloc(buffer, fb->len);
+        if (grown) {
+            buffer = grown;
+            capacity = fb->len;
+        } else ok = false;
+    }
+    if (ok) {
+        memcpy(buffer, fb->buf, fb->len);
+        length = fb->len;
+    }
+    esp_camera_fb_return(fb);
+    return ok;
 }
